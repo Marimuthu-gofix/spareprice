@@ -1,0 +1,10 @@
+[Unit]
+Description=Spareprice scrape every Monday and Thursday at 07:00 India time
+
+[Timer]
+OnCalendar=Mon,Thu *-*-* 07:00:00 Asia/Kolkata
+# If the server was off at 07:00, run as soon as it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

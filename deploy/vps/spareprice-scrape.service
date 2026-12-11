@@ -1,0 +1,15 @@
+[Unit]
+Description=Spareprice full scrape of every brand (started by spareprice-scrape.timer)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=spareprice
+Group=spareprice
+WorkingDirectory=/opt/spareprice
+EnvironmentFile=/etc/spareprice/spareprice.env
+# flock: if a scrape from the dashboard is already running, skip this one.
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 ${SCRAPE_LOCK_FILE} /opt/spareprice/.venv/bin/python /opt/spareprice/spareprice.py discover-all --brand all --delay 1 --parallel ${SCRAPE_PARALLEL} --db ${DB_PATH}
+TimeoutStartSec=6h
+Nice=5

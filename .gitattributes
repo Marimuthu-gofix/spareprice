@@ -1,0 +1,4 @@
+# Linux scripts and service files for the VPS must keep LF line endings.
+*.sh text eol=lf
+deploy/vps/* text eol=lf
+deploy/vps/*.ps1 text eol=crlf

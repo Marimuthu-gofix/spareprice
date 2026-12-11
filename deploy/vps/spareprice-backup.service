@@ -1,0 +1,9 @@
+[Unit]
+Description=Spareprice daily database backup
+
+[Service]
+Type=oneshot
+User=spareprice
+Group=spareprice
+EnvironmentFile=/etc/spareprice/spareprice.env
+ExecStart=/usr/local/bin/spareprice-backup

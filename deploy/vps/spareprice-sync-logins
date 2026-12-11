@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Build the dashboard's sign-in list (/etc/spareprice/htpasswd) from:
+#   - every server account in the "dashboard" group, with that account's own
+#     password (manage them in the control panel: Accounts > groups), and
+#   - any extra dashboard-only sign-ins made with spareprice-set-login.
+# Runs by itself whenever an account or password changes (spareprice-logins.path).
+set -euo pipefail
+OUT=/etc/spareprice/htpasswd
+EXTRA=/etc/spareprice/htpasswd.local
+GROUP=dashboard
+[ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
+getent group "$GROUP" >/dev/null || groupadd --system "$GROUP"
+TMP=$(mktemp /etc/spareprice/.htpasswd.XXXXXX)
+members=$(getent group "$GROUP" | cut -d: -f4 | tr ',' ' ')
+for user in $members; do
+  hash=$(getent shadow "$user" | cut -d: -f2)
+  case "$hash" in ''|'!'*|'*'*) continue ;; esac   # no password or locked
+  printf '%s:%s\n' "$user" "$hash" >> "$TMP"
+done
+if [ -f "$EXTRA" ]; then
+  # A dashboard-only sign-in never replaces a server account of the same name.
+  while IFS=: read -r name rest; do
+    [ -n "$name" ] && ! grep -q "^${name}:" "$TMP" && printf '%s:%s\n' "$name" "$rest" >> "$TMP"
+  done < "$EXTRA"
+fi
+chown root:www-data "$TMP"
+chmod 640 "$TMP"
+mv "$TMP" "$OUT"
+systemctl reload nginx 2>/dev/null || true
+echo "Dashboard sign-ins: $(cut -d: -f1 "$OUT" | paste -sd ' ' -)"

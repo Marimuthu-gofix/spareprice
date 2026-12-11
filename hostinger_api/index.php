@@ -118,7 +118,9 @@ function ensureSchema(PDO $pdo, bool $isMysql): void
                 error       TEXT NULL,
                 created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE KEY uniq_observation (date, brand, model, part),
-                KEY idx_lookup (brand, model, part, date)
+                KEY idx_lookup (brand, model, part, date),
+                KEY idx_latest (status, brand, model, part, date),
+                KEY idx_recent (date, id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         SQL);
     } else {
@@ -134,6 +136,8 @@ function ensureSchema(PDO $pdo, bool $isMysql): void
             )
         SQL);
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_lookup ON price_history (brand, model, part, date)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_latest ON price_history (status, brand, model, part, date)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_recent ON price_history (date, id)');
     }
 }
 

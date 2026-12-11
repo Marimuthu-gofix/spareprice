@@ -180,6 +180,18 @@ try {
 
     $isAdmin = sp_is_admin();
 
+    // Only signing out and the account pages change the session. Everywhere
+    // else, take the one-time message and let go of the session file, so this
+    // person's other requests (the progress poll, a download, a second tab)
+    // do not queue behind a slow page and hold PHP processes while they wait.
+    $flash = null;
+    if (!in_array($action, ['logout', 'account', 'users'], true)) {
+        if (!in_array($action, array_merge(['models', 'export.csv', 'export.xlsx', 'job-status'], SP_SCRAPE_ACTIONS), true)) {
+            $flash = sp_take_flash();
+        }
+        session_write_close();
+    }
+
     switch ($action) {
         case 'logout':
             if ($isPost) {
@@ -313,7 +325,7 @@ try {
                 'current_user' => $user,
                 'can_scrape' => $isAdmin,
                 'csrf' => sp_csrf_token(),
-                'flash' => sp_take_flash(),
+                'flash' => $flash,
                 'search' => $filters['search'],
                 'selected_per_page' => $data['pagination']['per_page'],
                 'active_filters' => sp_active_filters($filters),

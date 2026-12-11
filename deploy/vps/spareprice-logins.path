@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the dashboard sign-ins when server accounts or passwords change
+
+[Path]
+PathChanged=/etc/shadow
+PathChanged=/etc/group
+PathChanged=/etc/spareprice/htpasswd.local
+
+[Install]
+WantedBy=multi-user.target

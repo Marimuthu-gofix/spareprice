@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Add a dashboard sign-in, or change its password. Run as root on the VPS:
+#   spareprice-set-login              (asks for the user name and password)
+#   spareprice-set-login --remove NAME
+# These are dashboard-only sign-ins (htpasswd.local). Server accounts in the
+# 'dashboard' group can sign in too, with their own password.
+set -euo pipefail
+FILE=/etc/spareprice/htpasswd.local
+MIN=8
+[ "$(id -u)" = 0 ] || { echo "Run as root: sudo spareprice-set-login"; exit 1; }
+touch "$FILE"
+if [ "${1:-}" = "--remove" ]; then
+  [ -n "${2:-}" ] || { echo "Usage: spareprice-set-login --remove NAME"; exit 1; }
+  grep -v "^${2}:" "$FILE" > "$FILE.tmp" || true
+  mv "$FILE.tmp" "$FILE"
+  echo "Removed $2."
+else
+  echo "Create a sign-in for the Spareprice dashboard."
+  echo "The password is hidden while you type it: that is normal."
+  echo
+  while true; do
+    read -r -p "User name: " NAME
+    [[ "$NAME" =~ ^[A-Za-z0-9._-]{3,32}$ ]] && break
+    echo "  Use 3 to 32 letters or digits (dots, dashes and underscores are fine). Try again."
+  done
+  for try in 1 2 3; do
+    read -r -s -p "Password (at least $MIN characters): " PASS; echo
+    if [ "${#PASS}" -lt "$MIN" ]; then
+      echo "  That was ${#PASS} characters; use at least $MIN. Try again."
+      continue
+    fi
+    read -r -s -p "Same password again: " PASS2; echo
+    if [ "$PASS" != "$PASS2" ]; then
+      echo "  The two passwords were different. Try again."
+      continue
+    fi
+    HASH=$(printf '%s' "$PASS" | openssl passwd -apr1 -stdin)
+    grep -v "^${NAME}:" "$FILE" > "$FILE.tmp" || true
+    printf '%s:%s\n' "$NAME" "$HASH" >> "$FILE.tmp"
+    mv "$FILE.tmp" "$FILE"
+    echo
+    echo "Saved. Sign in at the dashboard as: $NAME"
+    break
+  done
+  [ -n "${HASH:-}" ] || { echo "Nothing was saved. Run spareprice-set-login again."; exit 1; }
+fi
+chmod 600 "$FILE"
+/usr/local/bin/spareprice-sync-logins

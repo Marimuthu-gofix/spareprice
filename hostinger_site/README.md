@@ -58,6 +58,19 @@ Then open the site. The dashboard should load with the pill
 | `https://scrape.gofix.info/api/SETUP.txt` | 403 Forbidden |
 | `https://scrape.gofix.info/php/data.php` | 403 Forbidden |
 
+**Database speed indexes (once).** A `price_history` table created before
+November 2026 lacks two indexes the dashboard relies on as the table grows.
+Run `speed_indexes.sql` once in hPanel > Databases > phpMyAdmin > SQL. It
+only adds indexes. "Duplicate key name" means they are already there.
+
+**If the site shows 503.** All PHP processes of the hosting account are
+busy, usually with stuck database queries. In phpMyAdmin run
+`SHOW FULL PROCESSLIST;` and `KILL` any query with a large Time, or restart
+PHP by switching the PHP version in hPanel > Advanced > PHP Configuration and
+back. The dashboard limits each query to 30 seconds and rebuilds its saved
+price list in one process at most every two minutes, so this should not
+recur.
+
 ## Sign-in and roles
 
 Nobody sees the dashboard without signing in.

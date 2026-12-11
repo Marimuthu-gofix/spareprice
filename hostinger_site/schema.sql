@@ -10,6 +10,9 @@
 --
 -- It is safe to run on a database that already has the tables: every
 -- statement uses IF NOT EXISTS, so nothing is changed or deleted.
+--
+-- A table created before November 2026 lacks two speed indexes; run
+-- speed_indexes.sql once to add them.
 
 SET NAMES utf8mb4;
 
@@ -46,5 +49,7 @@ CREATE TABLE IF NOT EXISTS price_history (
   error       TEXT NULL,
   created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_observation (date, brand, model, part),
-  KEY idx_lookup (brand, model, part, date)
+  KEY idx_lookup (brand, model, part, date),
+  KEY idx_latest (status, brand, model, part, date),  -- newest price of every part
+  KEY idx_recent (date, id)                            -- newest checks first
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,0 +1,17 @@
+[Unit]
+Description=Spareprice dashboard (gunicorn, behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=spareprice
+Group=spareprice
+WorkingDirectory=/opt/spareprice
+EnvironmentFile=/etc/spareprice/spareprice.env
+# One worker: the scrape started from the page is tracked in this process.
+ExecStart=/opt/spareprice/.venv/bin/gunicorn dashboard:app --bind 127.0.0.1:8000 --workers 1 --threads 4 --timeout 0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

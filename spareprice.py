@@ -46,7 +46,7 @@ REALME_MOBILE_SERIES = [
     "GT Series",
     "Number Series",
     "P Series",
-    "Narzo Series",
+    "NARZO Series",
     "C Series",
     "Neo Series",
     "X Series",
@@ -62,6 +62,13 @@ VIVO_SUPPORT_URL = "https://www.vivo.com/in/support/accessory"
 IQOO_SUPPORT_URL = "https://www.iqoo.com/in/support/accessory"
 MOTOROLA_SUPPORT_URL = "https://en-in.support.motorola.com/app/answers/detail/a_id/133816"
 CASHIFY_REPAIR_URL = "https://www.cashify.in/repair"
+# Lists every brand; the main repair page links only the popular ones.
+CASHIFY_BRANDS_URL = "https://www.cashify.in/repair/brands"
+CASHIFY_NOT_BRANDS = {"brands", "search"}  # other pages directly under /repair/
+# Title above the repair prices on a model's quote page: the current one
+# (seen December 2026), then the one used before it.
+CASHIFY_PRICE_HEADING = re.compile(r"What['\u2019]s the issue\?|Pick Your Repair Service")
+CASHIFY_PRICE_LIST_END = {"Issue not listed?", "Looking for other repair service?"}
 # Cashify prices and availability depend on the chosen city, which the site
 # keeps in two cookies. Values were read from the site after picking the city.
 CASHIFY_CITIES: dict[str, dict[str, Any]] = {
@@ -1144,11 +1151,11 @@ async def cashify_capture_token(get_context: Callable[[], Awaitable[Any]]) -> st
 
 
 def cashify_brand_urls_from_html() -> list[str]:
-    """Brand pages linked from the repair landing page, read from plain HTML."""
-    request = urllib.request.Request(CASHIFY_REPAIR_URL, headers={"user-agent": CASHIFY_USER_AGENT})
+    """Every brand page linked from Cashify's brand list, read from plain HTML."""
+    request = urllib.request.Request(CASHIFY_BRANDS_URL, headers={"user-agent": CASHIFY_USER_AGENT})
     with urllib.request.urlopen(request, timeout=45) as response:
         html = response.read().decode("utf-8", "replace")
-    slugs = sorted(set(re.findall(r'href="/repair/([a-z0-9-]+)"', html)))
+    slugs = sorted(set(re.findall(r'href="(?:https://www\.cashify\.in)?/repair/([a-z0-9-]+)/?"', html)) - CASHIFY_NOT_BRANDS)
     return [f"https://www.cashify.in/repair/{slug}" for slug in slugs]
 
 
@@ -1226,6 +1233,12 @@ async def discover_cashify(
     on disk until it expires. Falls back to driving the pages if the API
     changes.
     """
+    if os.environ.get("CASHIFY_USE_API", "1").strip() == "0":
+        # Set on the VPS: only Cashify's public pages are opened, because the
+        # site's robots.txt asks crawlers to stay out of /api/.
+        LOGGER.info("CASHIFY_USE_API=0: reading Cashify's pages, not its API")
+        await discover_cashify_browser(await get_context(), conn, delay_seconds, max_models, model_filter)
+        return
     token = load_cached_cashify_token()
     if token:
         LOGGER.info("Using the cached Cashify API token")
@@ -1304,12 +1317,14 @@ async def discover_cashify_browser(
         await goto_catalog_page(page, CASHIFY_REPAIR_URL)
         pincode = await page.evaluate("() => (document.cookie.match(/_cs__pc__v1=(\\d+)/) || [])[1] || ''")
         LOGGER.info("Cashify prices are being read for pincode %s", pincode or "unknown")
+        await goto_catalog_page(page, CASHIFY_BRANDS_URL)
         brand_urls = await page.locator('a[href*="/repair/"]').evaluate_all(
             r"""
             anchors => [...new Set(anchors.map(anchor => anchor.href))]
               .filter(href => /^https:\/\/www\.cashify\.in\/repair\/[^/?#]+\/?$/.test(href))
             """
         )
+        brand_urls = [url for url in brand_urls if str(url).rstrip("/").rsplit("/", 1)[-1] not in CASHIFY_NOT_BRANDS]
         if model_filter:
             requested = model_filter.lower()
             wanted_brands = {cashify_brand_name(str(url)).lower() for url in brand_urls if cashify_brand_name(str(url)).lower() in requested}
@@ -1393,9 +1408,14 @@ async def discover_cashify_browser(
                             raise ValueError("Cashify model card was not found after loading the brand page")
                         await card.click()
                         await page.wait_for_url("**/repair/user/order/quote?**", timeout=15000)
-                    await page.get_by_role("heading", name="Pick Your Repair Service", exact=True).wait_for(
+                    await page.get_by_role("heading", name=CASHIFY_PRICE_HEADING).first.wait_for(
                         state="visible", timeout=20000
                     )
+                    try:
+                        # The prices can appear a moment after the title.
+                        await page.get_by_text(re.compile(r"^\s*\u20b9\s*\d")).first.wait_for(state="visible", timeout=8000)
+                    except Exception:
+                        LOGGER.debug("No Cashify prices appeared for %s", model_name)
                     rows = [
                         {**row, "part": f"Cashify - {row['part']}"}
                         for row in cashify_price_rows(await page.locator("body").inner_text())
@@ -1864,15 +1884,19 @@ def motorola_price_rows(text: str) -> dict[str, list[dict[str, Any]]]:
 
 
 def cashify_price_rows(text: str) -> list[dict[str, Any]]:
+    """Read "Screen / from / Rs 8,999 / Rs 9,899 / 9% OFF" blocks. The first
+    amount is what Cashify charges (the lowest option when it says "from");
+    the second is the crossed-out price. Older pages have no "from" line."""
     lines = [normalize_space(line) for line in text.splitlines() if normalize_space(line)]
-    try:
-        start = lines.index("Pick Your Repair Service") + 1
-    except ValueError:
+    start = next((index + 1 for index, line in enumerate(lines) if CASHIFY_PRICE_HEADING.fullmatch(line)), None)
+    if start is None:
         return []
     end = next(
-        (index for index in range(start, len(lines)) if lines[index] == "Looking for other repair service?"),
+        (index for index in range(start, len(lines)) if lines[index] in CASHIFY_PRICE_LIST_END),
         len(lines),
     )
+    lines = [line for line in lines[start:end] if line.lower() != "from"]
+    start, end = 0, len(lines)
     rows: list[dict[str, Any]] = []
     seen_parts: set[str] = set()
     for index in range(start, end - 1):

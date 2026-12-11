@@ -22,6 +22,13 @@ const SP_LEGACY_PART_NAMES = ['Cashify - Motherboard' => 'Cashify - Motherboard 
 const SP_COMPETITOR_BRAND_ALIASES = ['xiaomi' => 'mi', 'poco' => 'mi'];
 const SP_SEARCH_BRAND_WORDS = ['apple', 'samsung', 'xiaomi', 'oppo', 'realme', 'oneplus', 'vivo', 'iqoo', 'motorola', 'moto'];
 const SP_CACHE_DIR = __DIR__ . '/cache';
+// The saved price list is used as it is for this long before the table is
+// checked for changes. While a scrape is sending prices the table changes
+// every few seconds; without this every page view rebuilt the whole list.
+const SP_CACHE_FRESH_SECONDS = 120;
+// The longest one database query may run. A slow query is stopped instead of
+// holding one of the hosting account's few PHP processes for minutes.
+const SP_QUERY_SECONDS = 30;
 
 // ------------------------------------------------------------ configuration
 function sp_config(): array
@@ -81,9 +88,28 @@ function sp_db(): PDO
         $pdo = new PDO(sp_normalize_dsn((string) ($config['dsn'] ?? ''), $user), $user, (string) ($config['password'] ?? ''), [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_TIMEOUT => 10, // connecting; for SQLite, waiting for a lock
         ]);
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+            sp_limit_query_time($pdo, SP_QUERY_SECONDS);
+        }
     }
     return $pdo;
+}
+
+/**
+ * Stop any one query after $seconds. MySQL and MariaDB name the setting
+ * differently; the one the server does not know is simply refused.
+ */
+function sp_limit_query_time(PDO $pdo, int $seconds): void
+{
+    foreach (['SET SESSION MAX_EXECUTION_TIME = ' . ($seconds * 1000), 'SET SESSION max_statement_time = ' . $seconds] as $sql) {
+        try {
+            $pdo->exec($sql);
+        } catch (Throwable) {
+            // not this server's setting
+        }
+    }
 }
 
 function sp_db_label(): string
@@ -453,9 +479,15 @@ function sp_query_latest(PDO $pdo): array
 }
 
 /**
- * Latest prices with competitor matches plus the picker lists, cached on
- * disk until the table changes (row count or max id), so a page load is one
- * cheap status query plus a file read.
+ * Latest prices with competitor matches plus the picker lists, saved on disk
+ * (php/cache/latest.ser) so most page loads are a file read and no query.
+ *
+ *  - Younger than SP_CACHE_FRESH_SECONDS: used as it is.
+ *  - Older: one cheap status query; unchanged table, the file is marked
+ *    fresh again.
+ *  - Changed table: one process rebuilds it while every other request keeps
+ *    showing the saved list, so a busy scrape cannot start a pile of
+ *    identical heavy queries.
  */
 function sp_load_price_data(): array
 {
@@ -463,17 +495,85 @@ function sp_load_price_data(): array
     if ($data !== null) {
         return $data;
     }
+    $cacheFile = SP_CACHE_DIR . '/latest.ser';
+    $saved = sp_read_price_cache($cacheFile);
+    if ($saved && time() - (int) @filemtime($cacheFile) < SP_CACHE_FRESH_SECONDS) {
+        return $data = $saved;
+    }
+
     $pdo = sp_db();
     $status = sp_status($pdo);
     $stamp = 'v2|' . $status['count'] . '|' . $status['max_id'];
-    $cacheFile = SP_CACHE_DIR . '/latest.ser';
-    if (is_file($cacheFile)) {
-        $cached = @unserialize((string) file_get_contents($cacheFile), ['allowed_classes' => false]);
-        if (is_array($cached) && ($cached['stamp'] ?? null) === $stamp) {
-            return $data = $cached;
-        }
+    if ($saved && ($saved['stamp'] ?? null) === $stamp) {
+        @touch($cacheFile);
+        return $data = $saved;
     }
 
+    $lock = sp_cache_lock();
+    if (!$lock && $saved) {
+        return $data = $saved; // someone else is rebuilding; show the saved list meanwhile
+    }
+    // Nothing saved yet: wait for the other rebuild, or take over if it stops.
+    for ($waited = 0; !$lock && $waited < 60; $waited++) {
+        usleep(500000);
+        $fresh = sp_read_price_cache($cacheFile);
+        if ($fresh) {
+            return $data = $fresh;
+        }
+        $lock = sp_cache_lock();
+    }
+    if (!$lock) {
+        throw new RuntimeException('The price list is being prepared. Reload the page in a minute.');
+    }
+    try {
+        // A request that waited for the lock may find the work already done.
+        $fresh = sp_read_price_cache($cacheFile);
+        if ($fresh && ($fresh['stamp'] ?? null) === $stamp) {
+            return $data = $fresh;
+        }
+        return $data = sp_build_price_data($pdo, $status, $stamp, $cacheFile);
+    } catch (Throwable $error) {
+        if ($saved) {
+            // e.g. the query hit SP_QUERY_SECONDS: keep showing the saved list
+            // and try again after SP_CACHE_FRESH_SECONDS, not on the next click.
+            @touch($cacheFile);
+            return $data = $saved;
+        }
+        throw $error;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+function sp_read_price_cache(string $cacheFile): ?array
+{
+    if (!is_file($cacheFile)) {
+        return null;
+    }
+    $cached = @unserialize((string) @file_get_contents($cacheFile), ['allowed_classes' => false]);
+    return is_array($cached) && isset($cached['stamp'], $cached['latest']) ? $cached : null;
+}
+
+/** The rebuild lock, or null when another process holds it. Never waits. */
+function sp_cache_lock()
+{
+    if (!is_dir(SP_CACHE_DIR) && !@mkdir(SP_CACHE_DIR, 0755, true)) {
+        return null;
+    }
+    $handle = @fopen(SP_CACHE_DIR . '/rebuild.lock', 'c');
+    if (!$handle) {
+        return null;
+    }
+    if (!flock($handle, LOCK_EX | LOCK_NB)) {
+        fclose($handle);
+        return null;
+    }
+    return $handle;
+}
+
+function sp_build_price_data(PDO $pdo, array $status, string $stamp, string $cacheFile): array
+{
     $byKey = [];
     foreach (sp_query_latest($pdo) as $row) {
         $row['part'] = SP_LEGACY_PART_NAMES[$row['part']] ?? $row['part'];
@@ -521,8 +621,12 @@ function sp_load_price_data(): array
     return $data;
 }
 
-/** Recent checks straight from SQL: filtered, newest first, one page. */
-function sp_history(PDO $pdo, array $filters, array $modelPairs, int $page, int $perPage): array
+/**
+ * Recent checks straight from SQL: filtered, newest first, one page.
+ * $knownTotal is the saved row count; with no filter it replaces a
+ * COUNT(*) over the whole table on every page view.
+ */
+function sp_history(PDO $pdo, array $filters, array $modelPairs, int $page, int $perPage, ?int $knownTotal = null): array
 {
     $where = [];
     $params = [];
@@ -552,9 +656,13 @@ function sp_history(PDO $pdo, array $filters, array $modelPairs, int $page, int 
         $where[] = '(' . implode(' OR ', $conditions) . ')';
     }
     $sqlWhere = $where ? ' WHERE ' . implode(' AND ', $where) : '';
-    $count = $pdo->prepare("SELECT COUNT(*) FROM price_history$sqlWhere");
-    $count->execute($params);
-    $total = (int) $count->fetchColumn();
+    if ($sqlWhere === '' && $knownTotal !== null) {
+        $total = $knownTotal;
+    } else {
+        $count = $pdo->prepare("SELECT COUNT(*) FROM price_history$sqlWhere");
+        $count->execute($params);
+        $total = (int) $count->fetchColumn();
+    }
     $pagination = sp_page_info($total, $page, $perPage);
     $limit = (int) $pagination['per_page'];
     $offset = (int) $pagination['slice_start'];
@@ -642,6 +750,7 @@ function sp_load_dashboard(array $options = []): array
         }
         [$history, $historyPagination] = sp_history(
             sp_db(), ['brands' => $selectedBrands, 'status' => $status, 'search' => $search], array_values($pairs), $historyPage, $historyPerPage,
+            (int) $cached['total_rows'],
         );
     }
 

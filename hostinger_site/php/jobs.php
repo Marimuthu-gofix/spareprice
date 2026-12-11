@@ -252,6 +252,19 @@ function sp_store_row_count(): int
     }
 }
 
+/**
+ * The newest row id: read straight from the primary key, so the progress
+ * poll (every 3 seconds while a scrape runs) never counts the whole table.
+ */
+function sp_store_max_id(): int
+{
+    try {
+        return (int) sp_db()->query('SELECT MAX(id) FROM price_history')->fetchColumn();
+    } catch (Throwable) {
+        return 0;
+    }
+}
+
 /** Start the scrape workflow on GitHub. Returns [http status, state]. */
 function sp_start_github_job(array $github, string $brand, string $model): array
 {
@@ -291,7 +304,7 @@ function sp_start_github_job(array $github, string $brand, string $model): array
     $state['progress']['current'] = 'Waiting for GitHub to start the run';
     $state['progress']['percent'] = 1;
     $state['github'] = [
-        'dispatched_at' => time(), 'checked_at' => 0, 'run_id' => null, 'html_url' => null, 'rows_at_start' => sp_store_row_count(),
+        'dispatched_at' => time(), 'checked_at' => 0, 'run_id' => null, 'html_url' => null, 'id_at_start' => sp_store_max_id(),
         'expected_rows' => sp_expected_rows($brand, $model),
     ];
     sp_remember_job_state($state);
@@ -359,7 +372,9 @@ function sp_refresh_github_job(array $github): array
     // then the share of the prices expected for this brand and model that
     // have reached the store, then the closing steps.
     $elapsed = max(0, time() - (int) $job['dispatched_at']);
-    $rows = max(0, sp_store_row_count() - (int) $job['rows_at_start']);
+    $rows = isset($job['id_at_start'])
+        ? max(0, sp_store_max_id() - (int) $job['id_at_start'])
+        : max(0, sp_store_row_count() - (int) ($job['rows_at_start'] ?? 0)); // a run started before this change
     $percent = min(5, 1 + intdiv($elapsed, 10)); // waiting for the run to appear
 
     if (!empty($job['run_id']) && $state['running']) {

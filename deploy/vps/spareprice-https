@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Turn on HTTPS for a domain once its DNS points to this VPS. Run as root:
+#   spareprice-https scrape.gofix.info
+# Let's Encrypt asks for your e-mail and for you to accept its terms.
+set -euo pipefail
+DOMAIN="${1:-}"
+[ "$(id -u)" = 0 ] || { echo "Run as root: sudo spareprice-https DOMAIN"; exit 1; }
+[ -n "$DOMAIN" ] || { echo "Usage: spareprice-https DOMAIN"; exit 1; }
+HERE_IP=$(curl -s -m 5 https://api.ipify.org || true)
+DNS_IP=$(getent ahostsv4 "$DOMAIN" | awk 'NR==1 {print $1}')
+if [ -z "$DNS_IP" ] || [ "$DNS_IP" != "$HERE_IP" ]; then
+  echo "$DOMAIN points to '${DNS_IP:-nothing}', but this server is $HERE_IP."
+  echo "Add an A record for $DOMAIN -> $HERE_IP in your DNS, wait a few minutes, then run this again."
+  exit 1
+fi
+apt-get install -y -q certbot python3-certbot-nginx
+sed -i "s/server_name _;/server_name $DOMAIN;/" /etc/nginx/sites-available/spareprice
+nginx -t && systemctl reload nginx
+certbot --nginx -d "$DOMAIN" --redirect
+echo "Done: https://$DOMAIN/"

@@ -1148,16 +1148,33 @@ def scrape_parallelism() -> str:
     return "1" if os.environ.get("RENDER") else "4"
 
 
+SCRAPE_BUSY_EXIT_CODE = 75
+
+
+def scrape_timeout_seconds() -> int:
+    """How long a scrape started from the dashboard may run. One hour by
+    default; a small server set SCRAPE_TIMEOUT_SECONDS higher."""
+    configured = (os.environ.get("SCRAPE_TIMEOUT_SECONDS") or "").strip()
+    return int(configured) if configured.isdigit() and int(configured) > 0 else 3600
+
+
 def run_tracker_command(job_type: str, brand: str = "all", model: str = "") -> None:
     if job_type == "catalog":
         command = [
             sys.executable, str(ROOT / "spareprice.py"), "discover-all",
             "--brand", brand, "--delay", "1", "--parallel", scrape_parallelism(),
+            # The same database this dashboard reads (DB_PATH on a server).
+            "--db", str(db_path()),
         ]
         if model:
             command.extend(["--model", model])
     else:
         command = [sys.executable, str(ROOT / "spareprice.py"), "run", "--config", str(DEFAULT_CONFIG)]
+    lock_file = (os.environ.get("SCRAPE_LOCK_FILE") or "").strip()
+    if lock_file and shutil.which("flock"):
+        # On the VPS the scheduled scrape holds the same lock, so a button
+        # pressed during it stops at once instead of running a second scrape.
+        command = ["flock", "--nonblock", "--conflict-exit-code", str(SCRAPE_BUSY_EXIT_CODE), lock_file, *command]
     try:
         process = subprocess.Popen(
             command,
@@ -1178,11 +1195,13 @@ def run_tracker_command(job_type: str, brand: str = "all", model: str = "") -> N
                 output_lines = output_lines[-200:]
             update_job_progress(clean, "\n".join(output_lines)[-6000:])
 
-        returncode = process.wait(timeout=3600)
+        returncode = process.wait(timeout=scrape_timeout_seconds())
         output = "\n".join(output_lines).strip()
         message = "Price check complete" if returncode == 0 else "Price check finished with errors"
         if job_type == "catalog":
             message = "Catalog discovery complete" if returncode == 0 else "Catalog discovery finished with errors"
+        if lock_file and returncode == SCRAPE_BUSY_EXIT_CODE:
+            message = "Another scrape is already running (probably the scheduled one). Try again when it finishes."
         with job_lock:
             job_state.update(
                 {

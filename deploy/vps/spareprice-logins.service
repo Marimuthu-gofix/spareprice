@@ -1,0 +1,6 @@
+[Unit]
+Description=Build the dashboard sign-in list from the dashboard group
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spareprice-sync-logins
